@@ -24,7 +24,7 @@
 3. 每一步都要先检查会不会碰到桌面、会不会自碰撞，检查不过的那一步直接丢弃。
 4. 节点以 30 Hz 把六个关节和夹爪的目标发到 `/<ns>/joint_position_target`。打过补丁的驱动用自己的位置环和重力补偿跟踪这些目标。
 
-节点从不使能或失能电机，这一步由你调用驱动的服务完成。
+节点从不使能或失能电机。注意，Seeed 的驱动一启动就会使能全部电机（见下文）。
 
 ## 环境要求
 
@@ -76,18 +76,26 @@ ros2 run rebotarm_joycon_teleop joycon_teleop --ros-args \
 
 ## 在真机上运行
 
+> **启动 Seeed 驱动就会使能全部电机。** `bringup.launch.py` 一连上电机，就会使能所有电机并保持当前姿态，不需要再调用 enable 服务。启动驱动之前，先确认机械臂周围没有人和障碍物。
+
 ```bash
-# 终端 1：驱动（CAN 的配置见 Seeed 的 README）
-ros2 launch rebotarm_bringup bringup.launch.py model:=rs channel:=can0
-# 终端 2：确认机械臂周围没有人和障碍物后，自己使能电机
-ros2 service call /rebotarm/enable std_srvs/srv/Trigger
-# 终端 3：遥操作
+# 终端 1：遥操作（会等待驱动启动）
 ros2 launch rebotarm_joycon_teleop joycon_teleop.launch.py side:=right
+# 终端 2：驱动，启动即上电（CAN 的配置见 Seeed 的 README）
+ros2 launch rebotarm_bringup bringup.launch.py model:=rs channel:=can0
 ```
 
-- 启动后，节点会等到拿到有效的关节读数，再把实测姿态作为起始目标，所以机械臂不会跳。
-- Ctrl+C 会让机械臂沿避碰路径回到初始位姿，再按一次 Ctrl+C 就停在原地。回零后电机仍然使能，需要时用 `ros2 service call /rebotarm/disable std_srvs/srv/Trigger` 失能。
+- 节点会等到拿到有效的关节读数，再把实测姿态作为起始目标，所以机械臂不会跳。
+- 如果驱动没停、电机被失能了，可以用 `ros2 service call /rebotarm/enable std_srvs/srv/Trigger` 重新使能。
 - 电源开关要放在手边。HOME 只是遥操作程序里的软件急停。
+
+### 退出：先停遥操作，再停驱动
+
+1. 在**遥操作**终端按 Ctrl+C。机械臂沿避碰路径回到初始位姿，再按一次 Ctrl+C 就停在原地。回零后电机仍然使能，机械臂停在收拢的零位。
+2. 失能电机：`ros2 service call /rebotarm/disable std_srvs/srv/Trigger`。只在零位做这一步：失能后电机不出力，机械臂会因自重落下。
+3. 停驱动（在驱动终端按 Ctrl+C）。
+
+**不要先停驱动，也不要两个一起停。** Seeed 驱动退出时，会从当前姿态执行它自带的 `safe_home`，这条路径不做碰撞检查：手腕转着的时候折叠，腕部下方可能撞到大臂。做完第 2 步再停驱动，驱动看到电机已失能，就会跳过 `safe_home`。
 
 ## 操作方式
 

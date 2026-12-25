@@ -6,10 +6,11 @@ Subscribes  /<ns>/joint_states (sensor_msgs/JointState)   measured arm joints, r
 Publishes   /<ns>/joint_position_target (sensor_msgs/JointState)  arm joints + "gripper", rad
             (needs the streaming-target patch for reBotArmController, see driver_patch/)
 
-The node never enables the motors: enable the arm yourself (`ros2 service call /<ns>/enable
-std_srvs/srv/Trigger`) once you have checked it. It waits for the first valid joint reading and
-starts from there, so nothing jumps. On Ctrl+C it drives the arm home along a collision-checked
-path (home_on_exit) and leaves it enabled at the folded zero pose; a second Ctrl+C stops at once.
+The node never enables or disables the motors (Seeed's driver enables them when it starts). It
+waits for the first valid joint reading and starts from there, so nothing jumps. On Ctrl+C it
+drives the arm home along a collision-checked path (home_on_exit) and leaves it enabled at the
+folded zero pose; a second Ctrl+C stops at once. Stop this node before the driver: the driver's
+shutdown runs its own safe_home, which is not collision-checked.
 See controller.py for the button map and the safety checks.
 """
 from __future__ import annotations
@@ -200,8 +201,9 @@ class JoyConTeleopNode(Node):
         except KeyboardInterrupt:
             self.get_logger().warn("stopped on the way home; the arm holds its last target")
             return
-        self.get_logger().info(f"home reached; the arm is still enabled (disable it with "
-                               f"`ros2 service call /{self.ns}/disable std_srvs/srv/Trigger`)")
+        self.get_logger().info(f"home reached; the arm is still enabled. Disable it with "
+                               f"`ros2 service call /{self.ns}/disable std_srvs/srv/Trigger`, "
+                               f"then stop the driver")
 
 
 def main(args=None) -> None:

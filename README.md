@@ -21,7 +21,7 @@ The repository holds three parts:
 3. It checks every step against the table and against the arm hitting itself. Steps that fail the check are dropped.
 4. It publishes all six joint targets plus the gripper to `/<ns>/joint_position_target` at 30 Hz. The patched driver tracks them with its own position loop and gravity compensation.
 
-The node never enables or disables the motors. You do that with the driver's services.
+The node never enables or disables the motors. Note that Seeed's driver enables all motors as soon as it starts (see below).
 
 ## Requirements
 
@@ -73,18 +73,26 @@ ros2 run rebotarm_joycon_teleop joycon_teleop --ros-args \
 
 ## Run on the real arm
 
+> **Starting Seeed's driver enables all motors.** As soon as `bringup.launch.py` connects, every motor is enabled and holds its current pose; no enable service call is needed. Clear the area around the arm before you start the driver.
+
 ```bash
-# terminal 1: driver (see Seeed's README for CAN setup)
-ros2 launch rebotarm_bringup bringup.launch.py model:=rs channel:=can0
-# terminal 2: enable the motors yourself once the area around the arm is clear
-ros2 service call /rebotarm/enable std_srvs/srv/Trigger
-# terminal 3: teleop
+# terminal 1: teleop (it waits for the driver)
 ros2 launch rebotarm_joycon_teleop joycon_teleop.launch.py side:=right
+# terminal 2: driver = motors on (see Seeed's README for CAN setup)
+ros2 launch rebotarm_bringup bringup.launch.py model:=rs channel:=can0
 ```
 
-- On start the node waits until it has valid joint feedback, then takes the measured pose as its starting target, so the arm does not jump.
-- Ctrl+C drives the arm home along a collision-checked path (Ctrl+C again stops it where it is). The motors stay enabled; turn them off with `ros2 service call /rebotarm/disable std_srvs/srv/Trigger`.
+- The node waits until it has valid joint feedback, then takes the measured pose as its starting target, so the arm does not jump.
+- If the motors were disabled while the driver kept running, `ros2 service call /rebotarm/enable std_srvs/srv/Trigger` enables them again.
 - Keep the power switch within reach. HOME is a software stop in the teleop loop.
+
+### Stopping: teleop first, then the driver
+
+1. Press Ctrl+C in the **teleop** terminal. The arm goes home along the collision-checked path (Ctrl+C again stops it where it is) and stays enabled at the folded zero pose.
+2. Disable the motors: `ros2 service call /rebotarm/disable std_srvs/srv/Trigger`. Only do this at the home pose: disabled motors hold no torque, and the arm drops under its own weight.
+3. Stop the driver (Ctrl+C in its terminal).
+
+**Do not stop the driver first, or both at once.** On shutdown Seeed's driver runs its own `safe_home` from wherever the arm is, and that path is not collision-checked: folding with the wrist turned can drive the underside of the wrist into the upper arm. After step 2 the driver skips `safe_home`, because the motors are already disabled.
 
 ## Controls
 
