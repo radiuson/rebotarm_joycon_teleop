@@ -6,9 +6,16 @@ off zero drives the underside of the wrist into the upper arm (wrist_flex -20 de
 gripper or wrist through the table. The plan therefore:
 
   1. raises the gripper vertically to a safe height (orientation kept),
-  2. turns base + wrist joints (1, 4, 5, 6) to 0 while shoulder/elbow stay open,
-  3. moves shoulder/elbow to a pre-fold pose (wrist already straight),
+  2. levels the gripper (pointing horizontally outward, no yaw, no roll) and turns the base to 0
+     while shoulder/elbow stay open,
+  3. moves shoulder/elbow to a pre-fold pose with the gripper kept level,
   4. folds shoulder/elbow to 0 slowly (the official safe_zero folds 2/3 last too).
+
+Level gripper: with wrist_yaw = 0 the gripper's pitch is -q2 + q3 + q4, so q4 = q2 - q3 keeps it
+horizontal. That is linear in the joints, so a straight joint-space line between two level poses
+stays level all the way; the pre-fold pose (25, 25, 0) and the zero pose are both level. Where q4
+cannot reach q2 - q3, step 2 also moves the elbow (or shoulder) toward the pre-fold pose just far
+enough. If the levelled path fails its checks, step 2 falls back to straightening the wrist joints.
 
 Every segment is a straight line in joint space and is checked by sampling: the distance between
 the distal links (wrist, gripper) and the proximal links (base, link1, link2) from the MJCF
@@ -111,6 +118,32 @@ class HomePlanner:
         return ok, worst_c, worst_z
 
     # ------------------------------------------------------------------ plan
+    def level_q4(self, q) -> float:
+        """wrist_flex that makes the gripper horizontal (wrist_yaw = 0), clipped to its limits."""
+        return float(np.clip(q[1] - q[2], self.kin.lo[3], self.kin.hi[3]))
+
+    def levelled(self, q):
+        """Base / wrist_yaw / roll at 0, gripper horizontal. Shoulder/elbow stay, unless q2 - q3 is
+        beyond what wrist_flex can level; then the one of them that moves toward the pre-fold pose
+        anyway is brought in just far enough."""
+        lo, hi = self.kin.lo, self.kin.hi
+        out = np.zeros(6)
+        q2, q3 = float(q[1]), float(q[2])
+        if q2 - q3 < lo[3]:
+            q3 = q2 - lo[3]      # elbow bent far past the shoulder: open the elbow
+        elif q2 - q3 > hi[3]:
+            q2 = q3 + hi[3]      # shoulder far past the elbow: bring the shoulder back
+        out[1] = np.clip(q2, lo[1], hi[1])
+        out[2] = np.clip(q3, lo[2], hi[2])
+        out[3] = self.level_q4(out)
+        return out
+
+    @staticmethod
+    def straightened(q):
+        out = np.asarray(q, float).copy()
+        out[[0, 3, 4, 5]] = 0.0
+        return out
+
     def _raise(self, q, z_target):
         """Cartesian vertical lift (orientation kept) in 1 cm steps; returns the waypoint list."""
         p, R = self.kin.fk(q)
@@ -133,6 +166,14 @@ class HomePlanner:
         zero = np.zeros(6)
         rest_clear = self.clearance(zero)
         p_now, _ = self.kin.fk(q_now)
+        q_pre = zero.copy()
+        q_pre[[1, 2]] = self.prefold[[1, 2]]
+        q_pre[3] = self.level_q4(q_pre)
+        # fold (base, yaw, roll at 0, gripper level): the clearance falls steadily to the resting
+        # contact (82 mm at the pre-fold pose, 0 at rest), so the check is "never deeper than the
+        # rest contact", plus the table
+        if not self.segment_ok(q_pre, zero, rest_clear - 0.002)[0]:
+            return None, "the final fold is not collision-free (check the table settings)"
         for z_target in (max(p_now[2], self.safe_z), max(p_now[2], self.safe_z) + 0.08, max(p_now[2], self.safe_z) + 0.16):
             wps = [(q, "raise") for q in self._raise(q_now, z_target)]
             q = wps[-1][0] if wps else q_now
@@ -145,20 +186,9 @@ class HomePlanner:
                 prev = qw
             if not good:
                 continue
-            q_wrist0 = q.copy()
-            q_wrist0[[0, 3, 4, 5]] = 0.0
-            ok2, _, _ = self.segment_ok(q, q_wrist0, self.margin)
-            if not ok2:
-                continue
-            q_pre = q_wrist0.copy()
-            q_pre[[1, 2]] = self.prefold[[1, 2]]
-            ok3, _, _ = self.segment_ok(q_wrist0, q_pre, self.margin)
-            if not ok3:
-                continue
-            # fold (wrist and base already at 0, only shoulder + elbow close): the clearance falls
-            # steadily to the resting contact (82 mm at the pre-fold pose, 0 at rest), so the check
-            # here is "never deeper than the rest contact", plus the table
-            if not self.segment_ok(q_pre, zero, rest_clear - 0.002)[0]:
-                continue
-            return wps + [(q_wrist0, "wrist+base to 0"), (q_pre, "pre-fold"), (zero, "fold")], "ok"
+            for q_turn, label in ((self.levelled(q), "level gripper + base to 0"),
+                                  (self.straightened(q), "wrist+base to 0")):
+                if (self.segment_ok(q, q_turn, self.margin)[0]
+                        and self.segment_ok(q_turn, q_pre, self.margin)[0]):
+                    return wps + [(q_turn, label), (q_pre, "pre-fold"), (zero, "fold")], "ok"
         return None, "no collision-free path found (raise or straighten the arm by hand / teleop first)"

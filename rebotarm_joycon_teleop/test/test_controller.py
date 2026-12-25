@@ -195,6 +195,27 @@ def test_home_path_is_collision_checked_and_reaches_zero():
             assert c.guard.table_gap(q) > c.config.table_margin - 1e-3
 
 
+def test_home_path_keeps_the_gripper_level_after_raising():
+    """After the vertical lift, the gripper points horizontally (no pitch, yaw or roll) all the way
+    home, also from a pose where the wrist alone cannot level it (elbow bent far past the shoulder)."""
+    c = JoyConArmController(JoyConTeleopConfig(), reader=FakeReader())
+    rng = np.random.default_rng(2)
+    poses = [_random_valid_pose(c, rng) for _ in range(4)]
+    poses.append(np.radians([30.0, 20.0, 140.0, 10.0, 20.0, 30.0]))   # q2 - q3 = -120 deg
+    for q0 in poses:
+        wps = c.plan_home(q0)
+        labels = [lbl for _, lbl in wps]
+        assert "level gripper + base to 0" in labels
+        i = labels.index("level gripper + base to 0")
+        path = [w for w, _ in wps[i:]]
+        for qa, qb in zip(path, path[1:]):
+            for s in np.linspace(0, 1, 11):
+                q = qa + s * (qb - qa)
+                _, R = c.kin.fk(q)
+                assert abs(R[2, 0]) < 1e-6                      # approach axis horizontal
+                assert abs(q[4]) < 1e-9 and abs(q[5]) < 1e-9    # no wrist yaw, no roll
+
+
 def test_plus_goes_home_and_can_be_cancelled(rig):
     c, reader = rig
     run(c, reader, 1.0, buttons={"X"}); run(c, reader, 1.0, stick=(0.0, -1.0))
