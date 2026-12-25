@@ -6,6 +6,15 @@ Teleoperate the Seeed **reBot Arm B601-RS** with one Nintendo Joy-Con: the stick
 
 This is an unofficial community project. It is not affiliated with Seeed Studio or Nintendo.
 
+**Tested on a real arm** (December 2026). The ROS 2 node ran on a reBot Arm B601-RS with:
+
+- Ubuntu 24.04 (kernel 6.17) and ROS 2 Jazzy;
+- reBotArmController_ROS2 `main` with its PR #7 merged, plus the patch from `driver_patch/`;
+- a PEAK PCAN-USB adapter at 1 Mbit/s;
+- a left Joy-Con.
+
+Checked on the arm: stick and up/down directions, going home with Minus (gripper kept level), and the Ctrl+C exit (home, disable, stop the driver). Not yet tried on the real arm: the right Joy-Con with the ROS node, and the LeRobot plugin in this repository. An earlier version of the same controller has been used on the real arm through LeRobot.
+
 The repository holds three parts:
 
 | Folder | What it is |

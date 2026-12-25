@@ -9,6 +9,15 @@
 
 这是社区项目，与 Seeed Studio、任天堂没有关系。
 
+**已在真机上验证**（2026 年 12 月）。ROS 2 节点在一台 reBot Arm B601-RS 上运行，环境是：
+
+- Ubuntu 24.04（内核 6.17）、ROS 2 Jazzy；
+- reBotArmController_ROS2 的 `main`，合并了它的 PR #7，并打上 `driver_patch/` 里的补丁；
+- PEAK PCAN-USB 适配器，1 Mbit/s；
+- 左手 Joy-Con。
+
+在真机上确认过：摇杆和上下移动的方向，用 Minus 回零（夹爪全程保持水平），以及 Ctrl+C 退出（回零、失能、停驱动）。还没在真机上试过的：右手 Joy-Con 配合 ROS 节点，以及本仓库里的 LeRobot 插件。同一套控制逻辑的早期版本，曾经通过 LeRobot 在真机上使用过。
+
 仓库包括三部分：
 
 | 目录 | 内容 |
