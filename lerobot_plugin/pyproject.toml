@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lerobot_robot_rebot_sim"
+version = "0.1.0"
+description = "MuJoCo twin of the reBot B601-RS as a LeRobot robot plugin (same interface as seeed_b601_rs_follower) + scripted-expert teleop + Joy-Con teleop"
+requires-python = ">=3.10"
+dependencies = ["rebotarm_joycon_teleop", "numpy", "mujoco>=3.1"]
+
+[tool.setuptools]
+packages = ["lerobot_robot_rebot_sim", "lerobot_robot_rebot_sim.twin"]

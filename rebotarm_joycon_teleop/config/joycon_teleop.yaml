@@ -1,0 +1,27 @@
+# Parameters for rebotarm_joycon_teleop (all optional; these are the defaults worth knowing).
+rebotarm_joycon_teleop:
+  ros__parameters:
+    arm_namespace: rebotarm        # Seeed driver namespace (fake RS bringup uses rebotarm_rs)
+    rate_hz: 30.0
+    home_on_exit: true             # Ctrl+C drives the arm home along a collision-checked path
+    side: right                    # right or left Joy-Con
+    # speeds
+    lin_speed_mps: 0.06
+    z_speed_mps: 0.04
+    rot_speed_dps: 40.0
+    max_joint_step_deg: 2.0
+    home_speed_dps: 40.0
+    # table: base standing on the table -> 0.0. Fingertips stop table_margin above it.
+    table_z: 0.0
+    table_margin: 0.005
+    self_margin: 0.005
+    # IMU
+    imu: true
+    imu_gain: 1.0
+    imu_roll: false
+    roll_sign: -1.0
+    # gripper (action units; motor deg = units * gripper_scale)
+    gripper_open_action: 45.0
+    gripper_speed: 60.0
+    # arm_xml: ""                  # rs_arm.xml; empty = from rebotarm_mujoco_rs / REBOTARM_RS_MJCF
+    # expected_start_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # optional independent start-pose check

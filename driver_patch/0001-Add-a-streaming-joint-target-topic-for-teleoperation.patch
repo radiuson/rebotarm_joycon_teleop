@@ -1,0 +1,258 @@
+From 45a1af0b6ad4ec5d449722ddde8f0dd098b2f283 Mon Sep 17 00:00:00 2001
+From: radiuson <radiuson@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:51:37 +0900
+Subject: [PATCH] Add a streaming joint target topic for teleoperation
+
+/<ns>/joint_position_target (sensor_msgs/JointState): joint1..joint6 in rad, optional "gripper"
+in motor rad. Each message sets all six arm targets at once through the endpos loop with gravity
+compensation (hardware.set_joint_position_target), so a teleop can stream targets at 30 Hz. The
+per-joint cmd/* topics hold the other joints at their measured positions and the arm sags; the
+FollowJointTrajectory action rejects new goals while a trajectory runs.
+
+Targets are ignored while gravity compensation, safe homing or a trajectory runs, while the arm is
+not enabled, when a joint is missing or non-finite, and when any joint is more than
+joint_target_max_jump (default 0.35 rad) from its measured position. The topic never enables the
+motors. FakeRsDriver accepts the same topic.
+---
+ .../rebotarmcontroller/fake_rs_driver.py      | 24 ++++++
+ .../rebotarmcontroller/joint_target_stream.py | 82 +++++++++++++++++++
+ .../rebotarmcontroller/rebotarm_controller.py |  8 ++
+ .../test/test_joint_target_stream.py          | 62 ++++++++++++++
+ 4 files changed, 176 insertions(+)
+ create mode 100644 src/rebotarmcontroller/rebotarmcontroller/joint_target_stream.py
+ create mode 100644 src/rebotarmcontroller/test/test_joint_target_stream.py
+
+diff --git a/src/rebotarmcontroller/rebotarmcontroller/fake_rs_driver.py b/src/rebotarmcontroller/rebotarmcontroller/fake_rs_driver.py
+index e5bb77f..3d1d9e4 100644
+--- a/src/rebotarmcontroller/rebotarmcontroller/fake_rs_driver.py
++++ b/src/rebotarmcontroller/rebotarmcontroller/fake_rs_driver.py
+@@ -116,6 +116,14 @@ class FakeRsDriver(Node):
+                     command_qos,
+                 )
+             )
++        self.command_subscriptions.append(
++            self.create_subscription(
++                JointState,
++                f"/{self.namespace}/joint_position_target",
++                self._joint_position_target_callback,
++                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE),
++            )
++        )
+         self.command_subscriptions.extend(
+             [
+                 self.create_subscription(
+@@ -198,6 +206,22 @@ class FakeRsDriver(Node):
+         self.state_machine = "LOWLEVEL_STREAMING"
+         self.publish_status()
+ 
++    def _joint_position_target_callback(self, msg: JointState) -> None:
++        """Streaming whole-arm targets (same topic as the real driver's JointTargetStream)."""
++        if not self.enabled or self.state_machine == "GRAVITY_COMP":
++            return
++        by_name = dict(zip(msg.name, msg.position))
++        if any(name not in by_name for name in self.joint_names):
++            return
++        for index, name in enumerate(self.joint_names):
++            lower, upper = _JOINT_LIMITS[index]
++            self.targets[index] = self._clamp(float(by_name[name]), lower, upper)
++        if "gripper" in by_name:
++            self.gripper_target = self._clamp(
++                float(by_name["gripper"]), 0.0, self.gripper_open_position
++            )
++        self.state_machine = "LOWLEVEL_STREAMING"
++
+     def _gripper_pos_vel_callback(self, msg: JointPosVelCmd) -> None:
+         self._set_gripper_target(msg.pos)
+ 
+diff --git a/src/rebotarmcontroller/rebotarmcontroller/joint_target_stream.py b/src/rebotarmcontroller/rebotarmcontroller/joint_target_stream.py
+new file mode 100644
+index 0000000..ba37249
+--- /dev/null
++++ b/src/rebotarmcontroller/rebotarmcontroller/joint_target_stream.py
+@@ -0,0 +1,82 @@
++from __future__ import annotations
++
++import math
++import time
++
++import numpy as np
++from rclpy.qos import QoSProfile, ReliabilityPolicy
++from sensor_msgs.msg import JointState
++
++_BLOCKED_STATES = ("GRAVITY_COMP", "SAFE_HOMING", "TRAJ_RUNNING")
++
++
++class JointTargetStream:
++    """Streaming whole-arm position targets for teleoperation.
++
++    Topic: /<namespace>/joint_position_target (sensor_msgs/JointState, position only).
++    The arm joints go to the driver's own position loop through set_joint_position_target (the
++    call FollowJointTrajectory uses, with the driver's gravity compensation), so a sender can stream
++    targets at its control rate. An optional "gripper" entry (motor rad) sets the gripper target
++    without stopping that loop.
++
++    A message is ignored unless the arm is enabled and not in gravity compensation, safe home or a
++    trajectory; it must name every arm joint; and no joint may be farther than max_jump_rad from
++    its measured position (protects against stale or garbage targets).
++    """
++
++    def __init__(self, node, hardware, namespace: str, max_jump_rad: float = 0.35) -> None:
++        self._node = node
++        self._hardware = hardware
++        self._max_jump = float(max_jump_rad)
++        self._last_warn = {}
++        self._last_gripper = None
++        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
++        self._subscription = node.create_subscription(
++            JointState,
++            f"/{namespace}/joint_position_target",
++            self._callback,
++            qos,
++            callback_group=node.reentrant_group,
++        )
++
++    def _warn(self, key: str, text: str) -> None:
++        now = time.monotonic()
++        if now - self._last_warn.get(key, 0.0) > 2.0:
++            self._last_warn[key] = now
++            self._node.get_logger().warn(f"joint_position_target: {text}")
++
++    def _callback(self, msg: JointState) -> None:
++        hw = self._hardware
++        state = hw.state_machine
++        if state in _BLOCKED_STATES:
++            self._warn("state", f"ignored in state {state}")
++            return
++        if not hw.enabled or not hw.control_loop_active:
++            self._warn("enabled", "ignored: arm not enabled or its position loop is not running (call the enable service)")
++            return
++        if len(msg.position) != len(msg.name):
++            self._warn("shape", "name and position lengths differ")
++            return
++        by_name = dict(zip(msg.name, msg.position))
++        missing = [n for n in hw.joint_names if n not in by_name]
++        if missing:
++            self._warn("missing", f"missing joints {missing}")
++            return
++        target = np.array([float(by_name[n]) for n in hw.joint_names], dtype=np.float64)
++        if not np.all(np.isfinite(target)):
++            self._warn("finite", "non-finite target")
++            return
++        try:
++            current = np.asarray(hw.get_joint_positions(), dtype=np.float64)
++            jump = float(np.max(np.abs(target - current)))
++            if jump > self._max_jump:
++                self._warn("jump", f"target {math.degrees(jump):.0f} deg away from the measured pose; ignored")
++                return
++            hw.set_joint_position_target(target)
++            gripper = by_name.get("gripper")
++            if gripper is not None and hw.has_gripper and math.isfinite(gripper):
++                if self._last_gripper is None or abs(gripper - self._last_gripper) > 1e-3:
++                    hw.set_gripper_target(float(gripper))
++                    self._last_gripper = float(gripper)
++        except Exception as exc:
++            self._warn("error", f"failed: {exc}")
+diff --git a/src/rebotarmcontroller/rebotarmcontroller/rebotarm_controller.py b/src/rebotarmcontroller/rebotarmcontroller/rebotarm_controller.py
+index 3522885..68b0807 100644
+--- a/src/rebotarmcontroller/rebotarmcontroller/rebotarm_controller.py
++++ b/src/rebotarmcontroller/rebotarmcontroller/rebotarm_controller.py
+@@ -7,6 +7,7 @@ from rclpy.node import Node
+ from rclpy.qos import qos_profile_sensor_data
+ 
+ from .hardware_manager import HardwareManager
++from .joint_target_stream import JointTargetStream
+ from .motor_passthrough import MotorPassthrough
+ from .ros_actions import ArmActions
+ from .ros_publishers import JointStatePublisher
+@@ -30,6 +31,7 @@ class reBotArmController(Node):
+         self.declare_parameter("frame_id", "base_link")
+         self.declare_parameter("ee_frame_id", "end_link")
+         self.declare_parameter("disable_after_safe_home", True)
++        self.declare_parameter("joint_target_max_jump", 0.35)
+ 
+         hardware_config = self.get_parameter("hardware_config").value or None
+         model = str(self.get_parameter("model").value or "")
+@@ -67,6 +69,12 @@ class reBotArmController(Node):
+             self.arm_namespace,
+             cmd_arbitration,
+         )
++        self.joint_target_stream = JointTargetStream(
++            self,
++            self.hardware,
++            self.arm_namespace,
++            float(self.get_parameter("joint_target_max_jump").value),
++        )
+ 
+         self.get_logger().info(
+             f"reBotArmController started: namespace=/{self.arm_namespace}, "
+diff --git a/src/rebotarmcontroller/test/test_joint_target_stream.py b/src/rebotarmcontroller/test/test_joint_target_stream.py
+new file mode 100644
+index 0000000..8fe432c
+--- /dev/null
++++ b/src/rebotarmcontroller/test/test_joint_target_stream.py
+@@ -0,0 +1,62 @@
++"""Streaming joint target topic; no motor or transport is created."""
++from types import SimpleNamespace
++from unittest.mock import Mock
++
++import numpy as np
++from rebotarmcontroller.joint_target_stream import JointTargetStream
++from sensor_msgs.msg import JointState
++
++NAMES = [f"joint{i}" for i in range(1, 7)]
++
++
++def make_stream(**hw_overrides):
++    node = Mock()
++    hardware = SimpleNamespace(
++        joint_names=list(NAMES), has_gripper=True, enabled=True, control_loop_active=True,
++        state_machine="IDLE", get_joint_positions=Mock(return_value=np.zeros(6)),
++        set_joint_position_target=Mock(), set_gripper_target=Mock(),
++    )
++    for key, value in hw_overrides.items():
++        setattr(hardware, key, value)
++    stream = JointTargetStream(node, hardware, "rebotarm")
++    callback = node.create_subscription.call_args.args[2]
++    return stream, node, hardware, callback
++
++
++def msg(positions, names=NAMES, gripper=None):
++    m = JointState()
++    m.name = list(names) + (["gripper"] if gripper is not None else [])
++    m.position = [float(v) for v in positions] + ([float(gripper)] if gripper is not None else [])
++    return m
++
++
++def test_subscribes_to_the_namespaced_topic():
++    _, node, _, _ = make_stream()
++    call = node.create_subscription.call_args
++    assert call.args[0] is JointState
++    assert call.args[1] == "/rebotarm/joint_position_target"
++
++
++def test_forwards_arm_targets_by_name_and_gripper_once():
++    _, _, hw, callback = make_stream()
++    order = list(reversed(NAMES))
++    callback(msg([0.06, 0.05, 0.04, 0.03, 0.02, 0.01], names=order, gripper=1.5))
++    target = hw.set_joint_position_target.call_args.args[0]
++    assert np.allclose(target, [0.01, 0.02, 0.03, 0.04, 0.05, 0.06])
++    hw.set_gripper_target.assert_called_once_with(1.5)
++    callback(msg([0.01] * 6, gripper=1.5))
++    hw.set_gripper_target.assert_called_once()            # unchanged gripper is not resent
++
++
++def test_rejects_unsafe_or_incomplete_targets():
++    for overrides in ({"enabled": False}, {"control_loop_active": False},
++                      {"state_machine": "TRAJ_RUNNING"}, {"state_machine": "GRAVITY_COMP"},
++                      {"state_machine": "SAFE_HOMING"}):
++        _, _, hw, callback = make_stream(**overrides)
++        callback(msg([0.0] * 6))
++        hw.set_joint_position_target.assert_not_called()
++    _, _, hw, callback = make_stream()
++    callback(msg([0.0] * 5, names=NAMES[:5]))            # a joint missing
++    callback(msg([0.0, 0.0, 0.0, 0.0, 0.0, float("nan")]))
++    callback(msg([0.0, 0.5, 0.0, 0.0, 0.0, 0.0]))        # 29 deg from the measured pose
++    hw.set_joint_position_target.assert_not_called()
+-- 
+2.43.0
+

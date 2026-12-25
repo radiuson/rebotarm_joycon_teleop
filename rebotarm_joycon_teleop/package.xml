@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>rebotarm_joycon_teleop</name>
+  <version>0.1.0</version>
+  <description>Nintendo Joy-Con (IMU + buttons) teleoperation for the Seeed reBot Arm B601-RS, with table and self-collision checks and a collision-checked return home.</description>
+  <maintainer email="radiuson@users.noreply.github.com">radiuson</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>rebotarm_msgs</exec_depend>
+  <exec_depend>rebotarm_mujoco_rs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-evdev</exec_depend>
+  <!-- the mujoco Python bindings are not packaged for apt: install them with pip, see README -->
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
